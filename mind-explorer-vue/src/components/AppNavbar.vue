@@ -89,7 +89,7 @@
           <RouterLink to="/mood" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">心情日记</RouterLink>
           <RouterLink to="/upload" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">治愈瞬间</RouterLink>
           <RouterLink to="/tools" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">自助工具</RouterLink>
-          <RouterLink v-if="adminAuthed" to="/admin" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">审核后台</RouterLink>
+          <RouterLink v-if="adminAuthed || auth.currentUser" to="/admin" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">审核后台</RouterLink>
           <RouterLink to="/feedback" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-[14px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle" @click="userMenuOpen=false">反馈与建议</RouterLink>
           <button v-if="!auth.isLoggedIn" class="inline-flex items-center min-h-[44px] px-3 rounded-md text-left text-[14px] text-[#345B8E] font-semibold bg-transparent border-0 cursor-pointer hover:bg-surface-brand-subtle" @click="openLogin()">登录 / 注册</button>
           <button v-else class="inline-flex items-center min-h-[44px] px-3 rounded-md text-left text-[14px] text-[#c97b7b] bg-transparent border-0 cursor-pointer hover:bg-[#fdf2f2]" @click="auth.logout()">退出登录</button>
@@ -163,7 +163,7 @@
                 <span class="text-[19px] mr-3 w-6 text-center">👤</span>个人中心
               </RouterLink>
               <RouterLink
-                v-if="adminAuthed"
+                v-if="adminAuthed || auth.currentUser"
                 to="/admin"
                 @click="menuOpen = false"
                 class="flex items-center min-h-[48px] px-3 py-3 rounded-xl text-[16px] text-[#5a6b7c] no-underline hover:bg-surface-brand-subtle"
@@ -209,8 +209,12 @@ const menuOpen = ref(false)
 const userMenuOpen = ref(false)
 
 // 分册一 §7.1：不把 /admin 暴露给普通访客。
-// 管理端身份 = 本会话已通过管理密码校验（sessionStorage.admin_auth_pwd，唯一事实在 Admin.vue）。
-// Admin.vue 解锁/上锁时派发 admin-auth-changed，这里只做展示层显隐，不做权限判断。
+// 2026-12-07 死锁修复：旧条件 adminAuthed（解锁后才显示入口）导致「入口只能靠手敲 /admin 到达」，
+// 管理员本人都找不到审核平台。现改为 adminAuthed || auth.currentUser：
+//   - 已解锁（本会话输过管理密码）→ 显示
+//   - 已登录（管理员必然登录）→ 显示，点击进 /admin 未解锁时是密码页，无安全风险
+//   - 未登录访客 → 不显示，仍符合「不暴露给普通访客」
+// 权限判断唯一事实仍在 Admin.vue 的管理密码校验，这里只做展示层显隐。
 const adminAuthed = ref(!!sessionStorage.getItem('admin_auth_pwd'))
 window.addEventListener('admin-auth-changed', () => {
   adminAuthed.value = !!sessionStorage.getItem('admin_auth_pwd')
