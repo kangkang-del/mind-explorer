@@ -57,16 +57,45 @@ jobs:
             "$SUPABASE_STAGING_URL/rest/v1/community_posts?select=id&limit=1" \
             -H "apikey: $SUPABASE_STAGING_ANON_KEY" \
             -H "Authorization: Bearer $SUPABASE_STAGING_ANON_KEY") || code="NET_ERR"
-          echo "Staging 库响应 HTTP $code"
+          echo "Staging REST 响应 HTTP $code"
+          # 🔴 2026-12-07 加固：REST 200 曾被 Supabase 判为「无活动」（Staging 据此停机过）。
+          # 追加一次 Edge Function 调用 = 真实应用层流量，确保计入活跃统计。
+          fcode=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 -X POST \
+            "$SUPABASE_STAGING_URL/functions/v1/content" \
+            -H "apikey: $SUPABASE_STAGING_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_STAGING_ANON_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"mood.list","guestId":"keepalive-ping"}') || fcode="NET_ERR"
+          echo "Staging Edge Function 响应 HTTP $fcode"
+          if [ "$fcode" != "200" ]; then code="$code/$fcode"; fi
           echo "STAGING_STATUS=$code" >> "$GITHUB_ENV"
+
+      - name: 唤醒生产 Edge Function（真实应用流量）
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "PROD_FN=MISSING_SECRET" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          fcode=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 -X POST \
+            "$SUPABASE_URL/functions/v1/content" \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"mood.list","guestId":"keepalive-ping"}') || fcode="NET_ERR"
+          echo "生产 Edge Function 响应 HTTP $fcode"
+          echo "PROD_FN=$fcode" >> "$GITHUB_ENV"
 
       - name: 保活结果汇总（任何一项非 200 = 红 X 报警）
         run: |
-          echo "生产库  = $PROD_STATUS"
-          echo "Staging = $STAGING_STATUS"
-          if [ "$PROD_STATUS" != "200" ] || [ "$STAGING_STATUS" != "200" ]; then
-            echo "::error::保活未全部通过：生产=$PROD_STATUS Staging=$STAGING_STATUS"
+          echo "生产 REST      = $PROD_STATUS"
+          echo "生产 EdgeFn    = $PROD_FN"
+          echo "Staging REST   = $STAGING_STATUS"
+          if [ "$PROD_STATUS" != "200" ] || [ "$PROD_FN" != "200" ] || [ "$STAGING_STATUS" != "200" ]; then
+            echo "::error::保活未全部通过：生产REST=$PROD_STATUS 生产EdgeFn=$PROD_FN Staging=$STAGING_STATUS"
             echo "排查：① 项目是否被 Supabase 暂停（Dashboard 恢复）② key 是否失效（Settings→API 重新复制）③ URL 是否正确"
             exit 1
           fi
-          echo "✅ 两个库均保活成功"
+          echo "✅ 全部保活成功（REST + Edge Function 双通道）"
