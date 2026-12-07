@@ -6,6 +6,10 @@ name: Supabase 保活（生产 + Staging）
 #   - sunny-push.yml 通过已部署站点间接写入（依赖 secrets.SITE_URL，未配置则每天空转跳过）
 #   - 本任务直连数据库 REST API，不依赖站点部署，仅一次 select 即可算作一次 API 调用
 #
+# 🔴 2026-12-07 教训修订：旧版「HTTP 非 200 只发 warning 不算失败」导致 Staging 长期
+#    假成功空转（401/503 都显示绿勾），7 天无活动被 Supabase 暂停都没有任何警报。
+#    现在改为：两个库各自独立探测、结果汇总，任何一项非 200 → 整体红 X 显性报警。
+#
 # ⚠️ 注意：GitHub 会自动禁用「连续 60 天无任何活动」的仓库的定时任务。
 #    若长期不提交代码，本任务会失效——届时可用外部 cron 服务（cron-job.org / UptimeRobot）替代。
 
@@ -28,18 +32,16 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::未配置 secrets.SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY，生产库保活未执行"
-            echo "请到仓库 Settings → Secrets and variables → Actions 添加后重跑。"
-            exit 1
+            echo "::error::未配置 secrets.SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY"
+            echo "PROD_STATUS=MISSING_SECRET" >> "$GITHUB_ENV"
+            exit 0   # 记录状态后继续，让 Staging 也被探测
           fi
-          code=$(curl -s -o /dev/null -w "%{http_code}" \
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 \
             "$SUPABASE_URL/rest/v1/community_posts?select=id&limit=1" \
             -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY")
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY") || code="NET_ERR"
           echo "生产库响应 HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "::warning::生产库保活未返回 200，请检查 URL 与 service_role key"
-          fi
+          echo "PROD_STATUS=$code" >> "$GITHUB_ENV"
 
       - name: 唤醒 Staging 库
         env:
@@ -47,15 +49,24 @@ jobs:
           SUPABASE_STAGING_ANON_KEY: ${{ secrets.SUPABASE_STAGING_ANON_KEY }}
         run: |
           if [ -z "$SUPABASE_STAGING_URL" ] || [ -z "$SUPABASE_STAGING_ANON_KEY" ]; then
-            echo "::error::未配置 secrets.SUPABASE_STAGING_URL / SUPABASE_STAGING_ANON_KEY，Staging 保活未执行"
-            echo "请到仓库 Settings → Secrets and variables → Actions 添加后重跑。"
-            exit 1
+            echo "::error::未配置 secrets.SUPABASE_STAGING_URL / SUPABASE_STAGING_ANON_KEY"
+            echo "STAGING_STATUS=MISSING_SECRET" >> "$GITHUB_ENV"
+            exit 0
           fi
-          code=$(curl -s -o /dev/null -w "%{http_code}" \
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 20 \
             "$SUPABASE_STAGING_URL/rest/v1/community_posts?select=id&limit=1" \
             -H "apikey: $SUPABASE_STAGING_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_STAGING_ANON_KEY")
+            -H "Authorization: Bearer $SUPABASE_STAGING_ANON_KEY") || code="NET_ERR"
           echo "Staging 库响应 HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "::warning::Staging 库保活未返回 200，请检查 URL 与 anon key"
+          echo "STAGING_STATUS=$code" >> "$GITHUB_ENV"
+
+      - name: 保活结果汇总（任何一项非 200 = 红 X 报警）
+        run: |
+          echo "生产库  = $PROD_STATUS"
+          echo "Staging = $STAGING_STATUS"
+          if [ "$PROD_STATUS" != "200" ] || [ "$STAGING_STATUS" != "200" ]; then
+            echo "::error::保活未全部通过：生产=$PROD_STATUS Staging=$STAGING_STATUS"
+            echo "排查：① 项目是否被 Supabase 暂停（Dashboard 恢复）② key 是否失效（Settings→API 重新复制）③ URL 是否正确"
+            exit 1
           fi
+          echo "✅ 两个库均保活成功"
