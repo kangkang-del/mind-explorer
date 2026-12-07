@@ -49,7 +49,7 @@
           <div class="flex items-center gap-4 mt-3 text-[13px] text-[#5A6B7C]">
             <FavoriteButton :type="post.type === 'xiaomu' ? 'quote' : 'post'" :id="post.id" :title="post.title" :summary="(post.content||'').slice(0,60)" />
             <button @click="toggleLike(post)" :class="post.liked ? 'text-[#345B8E]' : ''" class="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 transition">❤️ {{ post.likes }}</button>
-            <button @click="post.showComment = !post.showComment" class="border-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 transition">💬 {{ post.comments.length }}</button>
+            <button @click="toggleComments(post)" class="border-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-1 transition">💬 {{ post.comments.length }}</button>
           </div>
 
           <div v-if="post.showComment" class="mt-3 border-t border-[#E6EAF0] pt-3">
@@ -109,6 +109,7 @@ function normalize(raw) {
     likes: 0,
     liked: false,
     comments: [],
+    commentsLoaded: false,
     showComment: false,
     draftComment: '',
   }
@@ -202,6 +203,21 @@ async function toggleLike(p) {
   }
 }
 
+// 展开评论区：首次展开时从服务器加载真实评论（#139 修复——
+// 旧版列表页 comments 恒为 []，评论只在当场可见，刷新即"消失"）
+async function toggleComments(p) {
+  p.showComment = !p.showComment
+  if (p.showComment && !p.commentsLoaded) {
+    try {
+      const rows = await communityApi.getComments(p.id)
+      p.comments = rows.map((c) => ({ id: c.id, author: c.username || '匿名用户', text: c.content }))
+      p.commentsLoaded = true
+    } catch (e) {
+      console.error('加载评论失败', e)
+    }
+  }
+}
+
 async function addComment(p) {
   const me = auth.currentUser
   if (!me) {
@@ -212,6 +228,7 @@ async function addComment(p) {
   try {
     const c = await communityApi.addComment(p.id, p.draftComment, me)
     p.comments.push({ id: c.id, author: c.username || me.name || '我', text: c.content })
+    p.commentsLoaded = true
     p.draftComment = ''
   } catch (e) {
     console.error('评论失败', e)
